@@ -29,7 +29,9 @@ takes about 10 seconds. Options:
 
 **The GPU is not needed to serve the model.** "GPU-trained" only describes how the
 weights were made. On native Windows TensorFlow runs on the CPU, and a prediction takes
-about 0.2–3 s. To predict on the GPU, run the backend inside WSL with the venv activated
+about 2 s (median; up to 11 s for long formulas, because every image is read at 10 scales
+with beam search). `multi_scale: false` is about 10× faster. To predict on the GPU (about
+1 s per image), run the backend under Linux or inside WSL with the venv activated
 (`source ~/venvs/data/bin/activate`). Flask is not installed in that venv yet
 (`pip install flask`). `GET /api/model` reports which device is in use.
 
@@ -60,7 +62,7 @@ These environment variables override the defaults in `config.py`:
 
 | Variable | Default | |
 |---|---|---|
-| `LATEX_OCR_RUN_DIR` | `training/runs_wsl/train16` | model folder |
+| `LATEX_OCR_RUN_DIR` | `training/runs/default` | model folder |
 | `LATEX_OCR_CORS_ORIGINS` | `*` | allowed frontend origins, comma separated, e.g. `http://localhost:5173` |
 | `LATEX_OCR_MAX_UPLOAD_MB` | `10` | larger requests get 413 |
 | `LATEX_OCR_MAX_IMAGE_PIXELS` | `25000000` | larger images get 413 |
@@ -104,8 +106,12 @@ images whose glyphs are at the dataset's size.
 | `complete` | `false` when the model never ended the formula (usually runaway repetition), so the result is unreliable |
 | `balanced` | `false` when `{` and `}` do not pair up; such LaTeX will not render |
 
-Confidence is a rough signal, not a calibrated probability. On the 27 demo images, every
-reading below 0.75 was wrong, but so were many above it.
+Confidence is a rough signal, not a calibrated probability. With the older 2.05M model, on
+the 27 demo images, every reading below 0.75 was wrong, but so were many above it.
+
+Predictions are decoded with beam search (width 4) and normalized to the same LaTeX spelling
+the model was trained on (see `training/README.md`), for example `\rightarrow` rather than
+`\to`, and `{\cal L}` rather than `\mathcal{L}`.
 
 ### `POST /api/predict/batch`
 
@@ -191,12 +197,17 @@ load the real model and read demo images from `training/runs/default/demo/images
 
 ## Which model
 
-| Run | Trained on | Test exact match | Test edit similarity |
-|---|---|---|---|
-| `training/runs/default (wsl)` (served) | RTX 3050, batch 16 | **45.4%** | **0.932** |
-| `training/runs/default (old)` | CPU, batch 32 | 40.1% | 0.917 |
+`training/runs/default` holds the current model. Scores are on the 9,440-image test split,
+normalized, single-scale, beam 4:
 
-On the test split the GPU run is clearly better. On the 10 Computer Modern formulas
-rendered with matplotlib in `demo/images`, it was worse with multi-scale reading: 2
-exact against 5 for the CPU run, with errors such as `{\cal E}` for `E`. That sample is
-tiny, but if real screenshots read badly, compare with `--run-dir ../training/runs/default`.
+| Run | Model | Test exact match | Test edit similarity |
+|---|---|---|---|
+| `training/runs/default` (served) | 4.30M, 60 epochs on the GPU | **76.0%** | **0.977** |
+| `training/runs/nova` | 2.05M, 58 epochs on the GPU | 67.0% | 0.965 |
+| `training/runs/proxima` | 2.05M, 10 epochs on the GPU in WSL2 (the previous `default`) | 59.6% | 0.956 |
+
+The new model is about twice the size, so CPU predictions are slightly slower (median 1.9 s
+against 1.6 s for `proxima`). Its lead is on images like the dataset's: on the 20 formulas
+rendered with matplotlib in `training/runs/default/demo` both read about equally badly
+(2 exact for the new model, 2 for `proxima`; see `training/README.md`), so for real
+screenshots the two are closer than the table suggests.

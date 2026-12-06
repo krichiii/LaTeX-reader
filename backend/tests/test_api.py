@@ -212,7 +212,11 @@ class ModelTests(unittest.TestCase):
     def test_model_info(self):
         info = self.client.get("/api/model").get_json()
         self.assertEqual(info["run"], Config.RUN_DIR.name)
-        self.assertEqual(info["parameters"], 2_052_731)
+        # Whatever run is served, its size must match the architecture in its config.json.
+        from latex_ocr.model import ModelConfig, build_model
+        expected = build_model(ModelConfig.load(Config.RUN_DIR / "config.json")).count_params()
+        self.assertEqual(info["parameters"], expected)
+        self.assertEqual(info["config"], json.loads((Config.RUN_DIR / "config.json").read_text()))
         self.assertIn(info["device"], ("default", "GPU"))
 
     def test_reads_formula(self):

@@ -16,6 +16,7 @@ import pyarrow.parquet as pq
 import tensorflow as tf
 from PIL import Image
 
+from .normalize import normalize_text
 from .tokenizer import BOS, EOS, PAD, Tokenizer
 
 MAX_WIDTH = 480
@@ -98,8 +99,11 @@ class Samples:
         return Samples(self.images[:count], self.texts[:count])
 
 
-def load_split(path: Path, limit: int | None = None) -> Samples:
-    """Read a parquet split, dropping unusable rows (blank images, empty labels)."""
+def load_split(path: Path, limit: int | None = None, normalize: bool = True) -> Samples:
+    """Read a parquet split, dropping unusable rows (blank images, empty labels).
+
+    Labels are normalized to one spelling per rendered formula (see normalize.py).
+    """
     table = pq.read_table(path)
     if limit:
         table = table.slice(0, limit)
@@ -109,7 +113,11 @@ def load_split(path: Path, limit: int | None = None) -> Samples:
     images: list[np.ndarray] = []
     kept_texts: list[str] = []
     for data, text in zip(png_bytes, texts):
-        if not text or not text.strip() or len(text.split()) > MAX_FORMULA_TOKENS:
+        if not text or not text.strip():
+            continue
+        if normalize:
+            text = normalize_text(text)
+        if len(text.split()) > MAX_FORMULA_TOKENS:
             continue
         try:
             images.append(image_to_ink(Image.open(io.BytesIO(data))))

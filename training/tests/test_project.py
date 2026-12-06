@@ -13,10 +13,11 @@ from PIL import Image, ImageDraw
 from latex_ocr.data import (
     MAX_HEIGHT, MAX_WIDTH, STRIDE, Samples, image_to_ink, make_dataset, pad_images, pad_tokens,
 )
-from latex_ocr.inference import GreedyDecoder
+from latex_ocr.inference import BeamDecoder, GreedyDecoder, make_decoder
 from latex_ocr.markdown import to_markdown, tokens_to_latex
 from latex_ocr.metrics import edit_distance, score
 from latex_ocr.model import ModelConfig, build_model
+from latex_ocr.normalize import normalize_text
 from latex_ocr.tokenizer import BOS, EOS, PAD, UNK, Tokenizer
 from latex_ocr.training import masked_loss, token_accuracy
 
@@ -39,6 +40,51 @@ class MarkdownTests(unittest.TestCase):
     def test_wrapping(self):
         self.assertEqual(to_markdown("x"), "$$\nx\n$$")
         self.assertEqual(to_markdown("x", inline=True), "$x$")
+
+
+class NormalizeTests(unittest.TestCase):
+    def check(self, source, expected):
+        self.assertEqual(normalize_text(source), expected)
+
+    def test_synonyms_use_the_frequent_spelling(self):
+        self.check("a \\to b \\ge c \\dots", "a \\rightarrow b \\geq c \\ldots")
+        self.check("\\left\\vert x \\right\\vert", "\\left| x \\right|")
+
+    def test_font_commands_become_switches(self):
+        self.check("\\mathcal { L } = \\mathbf x", "{ \\cal L } = { \\bf x }")
+        self.check("x ^ { \\mathcal { A } }", "x ^ { \\cal A }")
+
+    def test_arguments_are_always_braced(self):
+        self.check("\\frac 1 2", "\\frac { 1 } { 2 }")
+        self.check("x ^ 2 _ \\alpha", "x ^ { 2 } _ { \\alpha }")
+        self.check("\\sqrt [ 3 ] x", "\\sqrt [ 3 ] { x }")
+        self.check("\\frac \\frac a b c", "\\frac { \\frac { a } { b } } { c }")
+
+    def test_redundant_braces_are_removed(self):
+        self.check("y = { \\frac { a } { b } } + { x }", "y = \\frac { a } { b } + x")
+        self.check("x ^ { { 2 } }", "x ^ { 2 }")
+        self.check("{ { a + b } } c", "{ a + b } c")
+        self.check("{ \\bf { k } }", "{ \\bf k }")
+
+    def test_meaningful_braces_are_kept(self):
+        self.check("\\frac { a } { \\frac { b } { c } }", "\\frac { a } { \\frac { b } { c } }")
+        self.check("x ^ { \\frac { 1 } { 2 } }", "x ^ { \\frac { 1 } { 2 } }")
+        self.check("a { - } b", "a { - } b")  # an ordinary minus sign, not a binary one
+        self.check("{ \\sum } _ { i }", "{ \\sum } _ { i }")  # limit placement
+        self.check("{ \\hat { x } } ^ { 2 }", "{ \\hat { x } } ^ { 2 }")  # script placement
+        self.check("{ \\cal A } B", "{ \\cal A } B")  # switch scope
+        self.check("{ } ^ { 4 } H e", "{ } ^ { 4 } H e")
+        self.check("\\begin{array} { c } x \\end{array}", "\\begin{array} { c } x \\end{array}")
+        self.check("\\not { = }", "\\not { = }")
+
+    def test_unsupported_formulas_only_get_synonyms(self):
+        self.check("{ \\frac { a } { b } \\to", "{ \\frac { a } { b } \\rightarrow")  # unbalanced
+        self.check("\\kern 3 { x } \\le", "\\kern 3 { x } \\leq")
+
+    def test_idempotent(self):
+        for source in ("{ { \\frac 1 2 } } ^ x", "\\mathcal { \\mathcal A }", "{ \\alpha } _ { { i } }"):
+            once = normalize_text(source)
+            self.assertEqual(normalize_text(once), once)
 
 
 class TokenizerTests(unittest.TestCase):
@@ -117,6 +163,10 @@ class MetricTests(unittest.TestCase):
         self.assertAlmostEqual(result["exact_match"], 0.5)
         self.assertAlmostEqual(result["edit_similarity"], 2 / 3)
 
+    def test_score_ignores_spelling_variants(self):
+        result = score([["\\to", "{", "x", "}"]], [["\\rightarrow", "x"]])
+        self.assertEqual(result["exact_match"], 1.0)
+
     def test_loss_and_accuracy_ignore_padding(self):
         labels = tf.constant([[5, PAD]])
         good = tf.one_hot([[5, 1]], 8) * 20.0
@@ -170,6 +220,55 @@ class ModelTests(unittest.TestCase):
                 self.assertEqual(value, -np.inf)  # never reached EOS
             self.assertLessEqual(len(sequence), self.config.max_positions - 1)
             self.assertNotIn(EOS, sequence)
+
+
+class BeamDecoderTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        tf.random.set_seed(1)
+        cls.config = ModelConfig(vocab_size=20, d_model=32, num_heads=2, encoder_layers=0,
+                                 decoder_layers=2, ff_dim=64, max_positions=12)
+        cls.model = build_model(cls.config)
+        # Larger embeddings make each prediction depend strongly on earlier tokens, so a
+        # beam that kept the wrong history would score differently.
+        cls.model.token_embedding.embeddings.assign(cls.model.token_embedding.embeddings * 8)
+        cls.images = np.random.default_rng(0).random((8, 16, 32, 1)).astype(np.float32)
+
+    def teacher_forced_confidence(self, image, sequence):
+        tokens = tf.constant([[BOS, *sequence]])
+        logits = self.model.decode(tokens, self.model.encode(image[np.newaxis]))
+        log_probs = tf.nn.log_softmax(logits)[0].numpy()
+        targets = [*sequence, EOS]
+        return np.mean([log_probs[position, token] for position, token in enumerate(targets)])
+
+    def test_confidence_matches_full_decode(self):
+        # Checks that per-beam histories are reordered correctly between steps. An
+        # untrained model either stops at once or never, so scan EOS biases until
+        # some hypotheses finish after a few tokens.
+        decoder = BeamDecoder(self.model, width=4)
+        checked = 0
+        try:
+            for eos_bias in np.arange(0.0, 8.0, 0.2):
+                bias = np.zeros(self.config.vocab_size, dtype=np.float32)
+                bias[EOS] = eos_bias
+                self.model.classifier.bias.assign(bias)
+                outputs, confidence = decoder.decode(self.images)
+                for image, sequence, value in zip(self.images, outputs, confidence):
+                    self.assertNotIn(EOS, sequence)
+                    self.assertLessEqual(len(sequence), self.config.max_positions - 1)
+                    if np.isfinite(value) and len(sequence) >= 2:
+                        expected = self.teacher_forced_confidence(image, sequence)
+                        self.assertAlmostEqual(value, expected, places=4)
+                        checked += 1
+        finally:
+            self.model.classifier.bias.assign(np.zeros(self.config.vocab_size, dtype=np.float32))
+        self.assertGreater(checked, 20)
+
+    def test_make_decoder(self):
+        self.assertIsInstance(make_decoder(self.model, 1), GreedyDecoder)
+        self.assertIsInstance(make_decoder(self.model, 4), BeamDecoder)
+        with self.assertRaises(ValueError):
+            BeamDecoder(self.model, width=1)
 
 
 if __name__ == "__main__":

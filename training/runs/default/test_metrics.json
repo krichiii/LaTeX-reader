@@ -1,6 +1,7 @@
 {
-  "samples": 9441,
+  "samples": 9440,
   "multi_scale": false,
-  "exact_match": 0.45408325389259613,
-  "edit_similarity": 0.931618807787717
+  "beam": 4,
+  "exact_match": 0.7597457627118644,
+  "edit_similarity": 0.9772684424573783
 }

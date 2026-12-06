@@ -105,6 +105,7 @@ class OcrService:
         from latex_ocr.data import image_to_ink, pad_images, rescale
         from latex_ocr.inference import MIN_HEIGHT, SCALES
         from latex_ocr.markdown import to_markdown, tokens_to_latex
+        from latex_ocr.normalize import normalize
 
         started = time.perf_counter()
         try:
@@ -119,7 +120,7 @@ class OcrService:
         with self._lock:
             outputs, confidence = self._predictor.decoder.decode(pad_images(variants))
         best = int(np.argmax(confidence))
-        tokens = self._predictor.tokenizer.decode(outputs[best])
+        tokens = normalize(self._predictor.tokenizer.decode(outputs[best]))
         latex = tokens_to_latex(tokens)
         complete = bool(np.isfinite(confidence[best]))
         return Reading(

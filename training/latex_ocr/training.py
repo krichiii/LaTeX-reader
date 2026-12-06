@@ -94,7 +94,7 @@ def best_val_loss(history_path: Path) -> float | None:
 
 
 def train(data_dir: Path, run_dir: Path, epochs: int, batch_size: int, learning_rate: float,
-          limit: int | None = None, overrides: dict | None = None) -> None:
+          limit: int | None = None, overrides: dict | None = None, patience: int = 4) -> None:
     run_dir.mkdir(parents=True, exist_ok=True)
     keep_system_awake()
     keras.utils.set_random_seed(42)
@@ -144,11 +144,16 @@ def train(data_dir: Path, run_dir: Path, epochs: int, batch_size: int, learning_
         ),
         keras.callbacks.CSVLogger(run_dir / "history.csv", append=True),
     ]
+    if patience > 0:
+        # val_loss covers the whole validation split; the transcription metrics
+        # use only MONITOR_SAMPLES and are too noisy to stop on.
+        callbacks.append(keras.callbacks.EarlyStopping(
+            monitor="val_loss", patience=patience, min_delta=1e-4, verbose=1))
     model.fit(
         make_dataset(train_samples, tokenizer, batch_size, training=True),
         validation_data=make_dataset(val_samples, tokenizer, batch_size, training=False),
         epochs=epochs,
         callbacks=callbacks,
         shuffle=False,  # make_dataset already shuffles
-        verbose=2,
+        verbose=1, # set 2 if written to a log file
     )
