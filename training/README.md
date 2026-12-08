@@ -165,14 +165,29 @@ All scored the same way (normalized, single-scale, beam 4) on the same 9,440 tes
 
 | Run | Model | Training | Exact match | Edit similarity |
 |---|---|---|---|---|
-| `runs/default` | 4.30M, normalized labels | 60 epochs, GPU (Linux) | **76.0%** | **0.977** |
-| `runs/nova` | 2.05M | 58 epochs, GPU (Linux), stopped early | 67.0% | 0.965 |
-| `runs/proxima` | 2.05M | 10 epochs, GPU (WSL2, ~1.7 GB of VRAM usable) | 59.6% | 0.956 |
+| `runs/default` (= `runs/nova2`) | 4.30M, normalized labels | 60 epochs, batch 16, GPU (Linux) | **76.0%** | **0.977** |
+| `runs/nova1.5` | 2.05M, normalized labels | 60 epochs, batch 16, GPU (Linux), `--patience 0` | 72.6% | 0.974 |
+| `runs/nova` | 2.05M | 58 epochs, batch 16, GPU (Linux), stopped early (`--patience 4`, best epoch 54) | 67.0% | 0.965 |
+| `runs/proxima` | 2.05M | 10 epochs, batch 16, GPU (WSL2, ~1.7 GB of VRAM usable) | 59.6% | 0.956 |
+| `runs/sigma/default` | 2.05M | 10 epochs, batch 32, CPU (native Windows) | 52.4% | 0.940 |
 
-Under the original scoring (strict comparison, greedy decoding) `runs/proxima` scored 45.4%
-and `runs/nova` 51.6%. Another 2.05M model trained on the CPU, no longer kept, scored 40.1%.
-The gain came from three changes: training for longer, normalizing the labels, and the
-larger model.
+Under the original scoring (strict comparison, greedy decoding) `runs/sigma/default` scored
+40.1%, `runs/proxima` 45.4% and `runs/nova` 51.6%.
+
+Each step down the table changes mainly one thing, which splits the gain:
+
+| From → to | What changed | Exact match |
+|---|---|---|
+| `sigma` → `proxima` | batch 32 → 16: twice the optimizer steps in the same 10 epochs | +7.2 points |
+| `proxima` → `nova` | 10 → 58 epochs | +7.4 points |
+| `nova` → `nova1.5` | normalized labels (and the full schedule, no early stop) | +5.6 points |
+| `nova1.5` → `nova2` | larger model: encoder self-attention, 4 decoder layers, `d_model` 256 | +3.4 points |
+
+The computing environment itself does not change the result, only how fast an epoch goes:
+about 53 minutes on the CPU, 24 minutes in WSL2 and 5 minutes (9 for the larger model) under
+native Linux. The larger model's lead over `nova1.5` grows with formula length, from 2.0
+points up to 30 tokens to 7.0 points over 100 tokens, where context from the whole image
+matters most.
 
 **Beam search vs greedy** for `runs/default`: exact match 75.7% → 76.0%, edit similarity
 0.9765 → 0.9773. Small, since the model is rarely unsure between readings; for `runs/nova`
@@ -197,8 +212,18 @@ and edit similarity; "near" counts readings at most 2 tokens off.
 These read far worse than the test split, and the larger model does no better here than
 `runs/proxima` (multi-scale: 1 of 5 at 100 dpi, 1 of 5 at 300 dpi, 0 of 10 in other fonts,
 edit similarity 0.91 / 0.35 / 0.76). Its gains are on images like the training data.
-(An earlier 2.05M model trained on the CPU, no longer kept, read 5 of the 10 Computer Modern
-images exactly.) Typical failures:
+Exact matches on the 10 Computer Modern renders, multi-scale, beam 4, at 100 / 300 dpi:
+
+| Run | Test exact match | 100 dpi | 300 dpi |
+|---|---|---|---|
+| `runs/default` | 76.0% | 2 of 5 | 0 of 5 |
+| `runs/nova1.5` | 72.6% | 0 of 5 | 2 of 5 |
+| `runs/proxima` | 59.6% | 1 of 5 | 1 of 5 |
+| `runs/sigma/default` | 52.4% | 2 of 5 | 2 of 5 |
+
+The CPU-trained model, the weakest on the test split, reads the most of them. Five formulas
+are too few to rank the runs, but they do show that a better test score does not carry over
+to other renderers. No run reads any STIX or DejaVu Sans image exactly. Typical failures:
 
 - matplotlib places and sizes superscripts differently from LaTeX, so `2` often comes out
   as `1` (`n^{1}`, `x^{1}`, `c^{1}`), and `\pi` is read as `\tau`.

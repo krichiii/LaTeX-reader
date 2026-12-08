@@ -9,7 +9,8 @@ BACKEND_DIR = Path(__file__).resolve().parent
 PROJECT_DIR = BACKEND_DIR.parent
 TRAINING_DIR = PROJECT_DIR / "training"
 
-# The model trained on the RTX 3050 in WSL (batch size 16, 10 epochs).
+# The current model: 4.30M parameters, 60 epochs on the RTX 3050 under native Linux
+# (a copy of training/runs/nova2).
 DEFAULT_RUN_DIR = TRAINING_DIR / "runs" / "default"
 
 

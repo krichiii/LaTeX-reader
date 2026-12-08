@@ -223,7 +223,9 @@ training/data
 training/runs/batches-test
 training/runs/proxima
 training/runs/nova
+training/runs/nova1.5
 training/runs/nova2
+training/runs/sigma
 
 .claude
 

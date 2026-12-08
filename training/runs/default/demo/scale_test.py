@@ -15,5 +15,5 @@ for n in names:
     print(f"\n{n} crop={ink.shape}\n  truth   : {truth[n]}")
     for s in (1.0, 0.75, 0.55, 0.4, 0.3, 0.2):
         small = rescale(ink, s)
-        out = tokens_to_latex(p.tokenizer.decode(p.decoder.decode(pad_images([small]))[0]))
+        out = tokens_to_latex(p.tokenizer.decode(p.decoder.decode(pad_images([small]))[0][0]))
         print(f"  x{s:<4} {str(small.shape):11s}: {out[:110]}", flush=True)

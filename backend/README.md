@@ -202,9 +202,13 @@ normalized, single-scale, beam 4:
 
 | Run | Model | Test exact match | Test edit similarity |
 |---|---|---|---|
-| `training/runs/default` (served) | 4.30M, 60 epochs on the GPU | **76.0%** | **0.977** |
+| `training/runs/default` (served) | 4.30M, 60 epochs on the GPU (copy of `nova2`) | **76.0%** | **0.977** |
+| `training/runs/nova1.5` | 2.05M, normalized labels, 60 epochs on the GPU | 72.6% | 0.974 |
 | `training/runs/nova` | 2.05M, 58 epochs on the GPU | 67.0% | 0.965 |
 | `training/runs/proxima` | 2.05M, 10 epochs on the GPU in WSL2 (the previous `default`) | 59.6% | 0.956 |
+| `training/runs/sigma/default` | 2.05M, 10 epochs on the CPU | 52.4% | 0.940 |
+
+Any of them can be served with `--run-dir` or `LATEX_OCR_RUN_DIR`.
 
 The new model is about twice the size, so CPU predictions are slightly slower (median 1.9 s
 against 1.6 s for `proxima`). Its lead is on images like the dataset's: on the 20 formulas

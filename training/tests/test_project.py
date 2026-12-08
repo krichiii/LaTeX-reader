@@ -2,6 +2,7 @@
 
 import os
 import unittest
+from unittest import mock
 
 os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "2")
 os.environ.setdefault("KERAS_BACKEND", "tensorflow")
@@ -234,34 +235,48 @@ class BeamDecoderTests(unittest.TestCase):
         cls.model.token_embedding.embeddings.assign(cls.model.token_embedding.embeddings * 8)
         cls.images = np.random.default_rng(0).random((8, 16, 32, 1)).astype(np.float32)
 
-    def teacher_forced_confidence(self, image, sequence):
+    def teacher_forced_confidence(self, image, sequence, eos_bias):
         tokens = tf.constant([[BOS, *sequence]])
-        logits = self.model.decode(tokens, self.model.encode(image[np.newaxis]))
-        log_probs = tf.nn.log_softmax(logits)[0].numpy()
+        logits = self.model.decode(tokens, self.model.encode(image[np.newaxis]))[0]
+        positions = tf.range(len(sequence) + 1)
+        logits += eos_bias(positions)[:, tf.newaxis] * tf.one_hot(EOS, self.config.vocab_size)
+        log_probs = tf.nn.log_softmax(logits).numpy()
         targets = [*sequence, EOS]
         return np.mean([log_probs[position, token] for position, token in enumerate(targets)])
 
     def test_confidence_matches_full_decode(self):
         # Checks that per-beam histories are reordered correctly between steps. An
-        # untrained model either stops at once or never, so scan EOS biases until
-        # some hypotheses finish after a few tokens.
-        decoder = BeamDecoder(self.model, width=4)
+        # untrained model ranks an immediate EOS highest, so the EOS logit is pushed
+        # down for the first three positions and up by a scanned amount after that.
+        # Three, not two: at length 2 the surviving beams still sit in their parents'
+        # rows, so a decoder that skipped the reordering would pass unnoticed. The same
+        # shift is added in beam search and in the teacher-forced reference, so the
+        # test does not depend on how the weights happened to be initialised.
+        late_bias = tf.Variable(0.0)
+
+        def eos_bias(positions):
+            return tf.where(positions < 3, -30.0, late_bias)
+
+        original_step = self.model.decode_step
+
+        def biased_step(token, position, histories, memory):
+            logits, histories = original_step(token, position, histories, memory)
+            return logits + eos_bias(position) * tf.one_hot(EOS, self.config.vocab_size), histories
+
         checked = 0
-        try:
-            for eos_bias in np.arange(0.0, 8.0, 0.2):
-                bias = np.zeros(self.config.vocab_size, dtype=np.float32)
-                bias[EOS] = eos_bias
-                self.model.classifier.bias.assign(bias)
+        with mock.patch.object(self.model, "decode_step", biased_step):
+            decoder = BeamDecoder(self.model, width=4)
+            for value in np.arange(0.0, 8.0, 0.5):
+                late_bias.assign(value)
                 outputs, confidence = decoder.decode(self.images)
-                for image, sequence, value in zip(self.images, outputs, confidence):
+                for image, sequence, score in zip(self.images, outputs, confidence):
                     self.assertNotIn(EOS, sequence)
                     self.assertLessEqual(len(sequence), self.config.max_positions - 1)
-                    if np.isfinite(value) and len(sequence) >= 2:
-                        expected = self.teacher_forced_confidence(image, sequence)
-                        self.assertAlmostEqual(value, expected, places=4)
+                    if np.isfinite(score):
+                        self.assertGreaterEqual(len(sequence), 3)
+                        expected = self.teacher_forced_confidence(image, sequence, eos_bias)
+                        self.assertAlmostEqual(score, expected, places=4)
                         checked += 1
-        finally:
-            self.model.classifier.bias.assign(np.zeros(self.config.vocab_size, dtype=np.float32))
         self.assertGreater(checked, 20)
 
     def test_make_decoder(self):
